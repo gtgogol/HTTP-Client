@@ -32,7 +32,7 @@ class HttpResponse:
 
 def split_url(url: str) -> tuple[str, str, int, str, str]:
     """Разбор URL на схему, хост, порт, путь запроса и заголовок Host."""
-    if not url.startswith(("http://", "https://")):
+    if not url.lower().startswith(("http://", "https://")):
         url = "http://" + url
     parsed = urllib.parse.urlsplit(url)
     scheme = parsed.scheme.lower()
@@ -140,8 +140,44 @@ class HttpClient:
         headers: dict[str, str] | None = None,
         body: bytes | None = None,
     ) -> HttpResponse:
-        scheme, host, port, target, host_header = split_url(url)
+        if not url.lower().startswith(("http://", "https://")):
+            url = "http://" + url
         method = method.upper()
+        max_redirects = 10
+        for redirects in range(max_redirects + 1):
+            resp = self._send_once(method, url, headers, body)
+            location = resp.headers.get("location")
+            if not location or resp.status_code not in (300, 301, 302, 303, 307, 308):
+                return resp
+            if redirects == max_redirects:
+                raise ValueError(f"Превышен лимит перенаправлений ({max_redirects})")
+
+            if any(ord(char) <= 32 or ord(char) == 127 for char in location):
+                raise ValueError("Некорректный URL перенаправления")
+            next_url = urllib.parse.urljoin(url, location)
+            if not next_url.lower().startswith(("http://", "https://")):
+                raise ValueError("Перенаправление поддерживается только на HTTP и HTTPS")
+
+            drop_headers = set()
+            if split_url(url)[:3] != split_url(next_url)[:3]:
+                drop_headers.update(("host", "authorization", "proxy-authorization", "cookie"))
+            if (resp.status_code == 303 and method != "HEAD") or (
+                resp.status_code in (301, 302) and method == "POST"
+            ):
+                method, body = "GET", None
+                drop_headers.update(("content-length", "content-type", "content-encoding", "transfer-encoding"))
+            if headers and drop_headers:
+                headers = {name: value for name, value in headers.items() if name.lower() not in drop_headers}
+            url = next_url
+
+    def _send_once(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str] | None,
+        body: bytes | None,
+    ) -> HttpResponse:
+        scheme, host, port, target, host_header = split_url(url)
 
         # Автоматические заголовки по спецификации HTTP
         req_headers = {
@@ -186,8 +222,8 @@ class HttpClient:
                 sock = ctx.wrap_socket(raw_sock, server_hostname=host)
             sock.sendall(raw_req)
 
-            rfile = sock.makefile("rb")
-            resp = parse_response(rfile, method=method)
+            with sock.makefile("rb") as rfile:
+                resp = parse_response(rfile, method=method)
         finally:
             sock.close()
 

@@ -24,7 +24,24 @@ class MockHandler(BaseHTTPRequestHandler):
         return self.rfile.read(length) if length else b""
 
     def do_GET(self):
-        if self.path == "/echo-headers":
+        if self.path.startswith("/redirect/"):
+            status, location = {
+                "300": (300, "302"),
+                "301": (301, "/echo-headers"),
+                "302": (302, "/echo-headers"),
+                "303": (303, "/echo-headers"),
+                "304": (304, "/echo-headers"),
+                "307": (307, "/post"),
+                "308": (308, "/post"),
+                "loop": (302, "loop"),
+                "other-origin": (302, f"http://localhost:{self.server.server_port}/echo-headers"),
+            }.get(self.path.removeprefix("/redirect/"), (302, None))
+            self.send_response(status)
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/echo-headers":
             data = {k.lower(): v for k, v in self.headers.items()}
             body = json.dumps(data).encode()
             self.send_response(200)
@@ -60,6 +77,9 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self._read_body()
+        if self.path.startswith("/redirect/"):
+            self.do_GET()
+            return
         data = {
             "method": self.command,
             "body": body.decode("utf-8", "replace"),
@@ -103,6 +123,46 @@ class TestHttpClient(BaseServerTest):
         resp = client.send("GET", self.base + "/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.body, b"ok")
+
+    def test_cli_follows_redirect_chain(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main([self.base.removeprefix("http://") + "/redirect/300", "-b", "session=local"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output.getvalue())["cookie"], "session=local")
+
+    def test_post_redirect_method_and_body(self):
+        client = HttpClient()
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                resp = client.send(
+                    "POST", f"{self.base}/redirect/{status}",
+                    headers={"Content-Type": "text/plain"}, body=b"payload",
+                )
+                self.assertEqual(resp.status_code, 200)
+                data = json.loads(resp.text)
+                if status in (307, 308):
+                    self.assertEqual((data["method"], data["body"]), ("POST", "payload"))
+                else:
+                    self.assertNotIn("content-length", data)
+                    self.assertNotIn("content-type", data)
+
+    def test_redirect_to_other_origin_drops_sensitive_headers(self):
+        resp = HttpClient().send(
+            "GET", self.base + "/redirect/other-origin",
+            headers={"Authorization": "Bearer secret", "Cookie": "session=local", "Host": "custom"},
+        )
+        headers = json.loads(resp.text)
+        self.assertNotIn("authorization", headers)
+        self.assertNotIn("cookie", headers)
+        self.assertEqual(headers["host"], f"localhost:{self.port}")
+
+    def test_redirect_stops_without_location_or_at_limit(self):
+        client = HttpClient()
+        self.assertEqual(client.send("GET", self.base + "/redirect/missing").status_code, 302)
+        self.assertEqual(client.send("GET", self.base + "/redirect/304").status_code, 304)
+        with self.assertRaisesRegex(ValueError, "лимит перенаправлений"):
+            client.send("GET", self.base + "/redirect/loop")
 
     def test_post_with_body(self):
         client = HttpClient()
