@@ -45,7 +45,9 @@ def split_url(url: str) -> tuple[str, str, int, str, str]:
 
     port = parsed.port or (443 if scheme == "https" else 80)
     target = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
-    host_header = f"{host}:{port}" if parsed.port and parsed.port not in (80, 443) else host
+    host_header = (
+        f"{host}:{port}" if parsed.port and parsed.port not in (80, 443) else host
+    )
     return scheme, host, port, target, host_header
 
 
@@ -69,7 +71,9 @@ def read_chunked(rfile) -> bytes:
         while len(chunk) < size:
             part = rfile.read(size - len(chunk))
             if not part:
-                raise ConnectionError("Соединение разорвано во время чтения chunked-тела")
+                raise ConnectionError(
+                    "Соединение разорвано во время чтения chunked-тела"
+                )
             chunk.extend(part)
         body.extend(chunk)
         rfile.readline()  # пропуск завершающего CRLF чанка
@@ -111,10 +115,16 @@ def parse_response(rfile, method: str = "GET") -> HttpResponse:
             name, value = name.strip(), value.strip()
             raw_headers.append((name, value))
             lowered = name.lower()
-            headers[lowered] = value if lowered not in headers else f"{headers[lowered]}, {value}"
+            headers[lowered] = (
+                value if lowered not in headers else f"{headers[lowered]}, {value}"
+            )
 
     # Для HEAD, 1xx, 204 и 304 тело всегда пустое
-    if method.upper() == "HEAD" or 100 <= status_code < 200 or status_code in (204, 304):
+    if (
+        method.upper() == "HEAD"
+        or 100 <= status_code < 200
+        or status_code in (204, 304)
+    ):
         body = b""
     elif "chunked" in headers.get("transfer-encoding", "").lower():
         body = read_chunked(rfile)
@@ -156,18 +166,33 @@ class HttpClient:
                 raise ValueError("Некорректный URL перенаправления")
             next_url = urllib.parse.urljoin(url, location)
             if not next_url.lower().startswith(("http://", "https://")):
-                raise ValueError("Перенаправление поддерживается только на HTTP и HTTPS")
+                raise ValueError(
+                    "Перенаправление поддерживается только на HTTP и HTTPS"
+                )
 
             drop_headers = set()
             if split_url(url)[:3] != split_url(next_url)[:3]:
-                drop_headers.update(("host", "authorization", "proxy-authorization", "cookie"))
+                drop_headers.update(
+                    ("host", "authorization", "proxy-authorization", "cookie")
+                )
             if (resp.status_code == 303 and method != "HEAD") or (
                 resp.status_code in (301, 302) and method == "POST"
             ):
                 method, body = "GET", None
-                drop_headers.update(("content-length", "content-type", "content-encoding", "transfer-encoding"))
+                drop_headers.update(
+                    (
+                        "content-length",
+                        "content-type",
+                        "content-encoding",
+                        "transfer-encoding",
+                    )
+                )
             if headers and drop_headers:
-                headers = {name: value for name, value in headers.items() if name.lower() not in drop_headers}
+                headers = {
+                    name: value
+                    for name, value in headers.items()
+                    if name.lower() not in drop_headers
+                }
             url = next_url
 
     def _send_once(
@@ -193,7 +218,11 @@ class HttpClient:
         if headers:
             for k, v in headers.items():
                 low = k.lower()
-                req_headers = {orig: val for orig, val in req_headers.items() if orig.lower() != low}
+                req_headers = {
+                    orig: val
+                    for orig, val in req_headers.items()
+                    if orig.lower() != low
+                }
                 req_headers[k] = v
 
         # Сборка сырого запроса
@@ -245,43 +274,51 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("url", help="URL запроса (например, http://httpbin.org/get)")
     parser.add_argument(
-        "-X", "--method",
+        "-X",
+        "--method",
         dest="method",
         help="Метод запроса (GET, POST, PUT, DELETE, HEAD...)",
         default=None,
     )
     parser.add_argument(
-        "-d", "--data",
+        "-d",
+        "--data",
         help="Тело запроса (строка или @файл)",
         default=None,
     )
     parser.add_argument(
-        "-H", "--header",
+        "-H",
+        "--header",
         dest="headers",
         action="append",
         default=[],
         help="Кастомный заголовок 'Имя: Значение' (можно указывать несколько раз)",
     )
     parser.add_argument(
-        "-t", "--timeout",
+        "-t",
+        "--timeout",
         type=float,
         default=10.0,
         help="Таймаут ожидания в секундах (по умолчанию 10.0)",
     )
     parser.add_argument(
-        "-o", "--output",
+        "-o",
+        "--output",
         help="Сохранить тело ответа в файл",
     )
     parser.add_argument(
-        "-b", "--cookie",
+        "-b",
+        "--cookie",
         help="Cookie для отправки: 'name=val; name2=val2' или файл",
     )
     parser.add_argument(
-        "-c", "--cookie-jar",
+        "-c",
+        "--cookie-jar",
         help="Файл для сохранения полученных Cookie (Set-Cookie)",
     )
     parser.add_argument(
-        "-v", "--verbose",
+        "-v",
+        "--verbose",
         action="store_true",
         help="Вывод полного запроса и ответа (как curl -v)",
     )
@@ -301,13 +338,18 @@ def main(argv: list[str] | None = None) -> int:
         else:
             body = args.data.encode("utf-8")
 
-    method = args.method.upper() if args.method else ("POST" if body is not None else "GET")
+    method = (
+        args.method.upper() if args.method else ("POST" if body is not None else "GET")
+    )
 
     # Сбор пользовательских заголовков
     user_headers: dict[str, str] = {}
     for h in args.headers:
         if ":" not in h:
-            print(f"Ошибка: заголовок должен иметь формат 'Имя: Значение', получено {h!r}", file=sys.stderr)
+            print(
+                f"Ошибка: заголовок должен иметь формат 'Имя: Значение', получено {h!r}",
+                file=sys.stderr,
+            )
             return 1
         name, val = h.split(":", 1)
         user_headers[name.strip()] = val.strip()
@@ -316,7 +358,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cookie:
         cookie_path = Path(args.cookie)
         if cookie_path.is_file():
-            lines = [l.strip() for l in cookie_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            lines = [
+                l.strip()
+                for l in cookie_path.read_text(encoding="utf-8").splitlines()
+                if l.strip()
+            ]
             user_headers["Cookie"] = "; ".join(lines)
         else:
             user_headers["Cookie"] = args.cookie
